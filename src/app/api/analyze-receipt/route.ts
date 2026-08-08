@@ -24,17 +24,27 @@ type ExtractedData = {
   }[];
 };
 
-async function analyzeWithGemini(imageUrl: string): Promise<ExtractedData> {
+async function analyzeWithGemini(imageUrl?: string, base64ImageInput?: string, mimeTypeInput?: string): Promise<ExtractedData> {
   const apiKey = process.env.GOOGLE_AI_API_KEY;
   if (!apiKey) return {};
 
-  // Download the image and convert to base64 so Gemini can read it
-  const imageResponse = await fetch(imageUrl);
-  if (!imageResponse.ok) return {};
+  let base64Image = '';
+  let mimeType = 'image/jpeg';
 
-  const imageBuffer = await imageResponse.arrayBuffer();
-  const base64Image = Buffer.from(imageBuffer).toString('base64');
-  const mimeType = imageResponse.headers.get('content-type') || 'image/jpeg';
+  if (base64ImageInput && mimeTypeInput) {
+    base64Image = base64ImageInput;
+    mimeType = mimeTypeInput;
+  } else if (imageUrl) {
+    // Download the image and convert to base64 so Gemini can read it
+    const imageResponse = await fetch(imageUrl);
+    if (!imageResponse.ok) return {};
+
+    const imageBuffer = await imageResponse.arrayBuffer();
+    base64Image = Buffer.from(imageBuffer).toString('base64');
+    mimeType = imageResponse.headers.get('content-type') || 'image/jpeg';
+  } else {
+    return {};
+  }
 
   const prompt = `You are a receipt analysis AI. Analyze this receipt image and extract the following fields.
 Return ONLY a valid JSON object with no extra text, markdown, or code fences.
@@ -149,25 +159,36 @@ If a field cannot be determined from the image, omit it from the JSON.`;
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { imageUrl } = body as { imageUrl?: string };
+    const { imageUrl, base64Image, mimeType } = body as { imageUrl?: string; base64Image?: string; mimeType?: string };
 
-    if (!imageUrl) {
-      return NextResponse.json(
-        { error: 'imageUrl is required' },
-        { status: 400 }
-      );
-    }
+    const isGuest = request.cookies.get('smartexpense.guest')?.value === 'true';
 
-    // Authenticate the request — use the server client which reads the session cookie
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    if (isGuest) {
+      if (!base64Image || !mimeType) {
+        return NextResponse.json(
+          { error: 'base64Image and mimeType are required for guest scans' },
+          { status: 400 }
+        );
+      }
+    } else {
+      if (!imageUrl) {
+        return NextResponse.json(
+          { error: 'imageUrl is required' },
+          { status: 400 }
+        );
+      }
 
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      // Authenticate the request — use the server client which reads the session cookie
+      const supabase = await createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+
+      if (!user) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
     }
 
     // Run AI extraction (returns {} if no API key or on error)
-    const extracted = await analyzeWithGemini(imageUrl);
+    const extracted = await analyzeWithGemini(imageUrl, base64Image, mimeType);
 
     // Verify extraction returned valid data before updating status to processed
     const hasData =

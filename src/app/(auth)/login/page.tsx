@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { OAuthButtons } from '@/components/auth/oauth-buttons';
+import { guestStore } from '@/lib/guest-store';
 
 function LoginForm() {
   const router = useRouter();
@@ -22,6 +23,11 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
 
   const supabase = createClient();
+
+  const handleTryDemo = () => {
+    guestStore.setGuestMode(true);
+    router.push('/dashboard');
+  };
 
   useEffect(() => {
     const errorParam = searchParams?.get('error');
@@ -242,6 +248,26 @@ function LoginForm() {
           onLoadingChange={setIsLoading} 
           onError={setError} 
         />
+
+        {/* Guest / Demo Mode */}
+        <div className="mt-[20px] flex flex-col gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-px flex-1 bg-white/[0.06]" />
+            <span className="text-xs text-[var(--text-tertiary)]">or</span>
+            <div className="h-px flex-1 bg-white/[0.06]" />
+          </div>
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            type="button"
+            onClick={handleTryDemo}
+            disabled={isLoading}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] py-3.5 text-sm font-semibold text-emerald-400 hover:bg-emerald-500/10 transition-all cursor-pointer"
+          >
+            Try Demo Mode
+            <Sparkles className="h-4 w-4 text-emerald-400" />
+          </motion.button>
+        </div>
 
         {/* Bottom links */}
         <p className="mt-[24px] text-center text-sm text-[var(--text-secondary)]">

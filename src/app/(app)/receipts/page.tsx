@@ -10,6 +10,7 @@ import type { CategoryType, Receipt } from '@/types';
 import { createClient } from '@/lib/supabase/client';
 import { formatCurrency, formatRelativeDate } from '@/lib/utils';
 import Link from 'next/link';
+import { guestStore } from '@/lib/guest-store';
 
 import {
   UtensilsCrossed, Car, ShoppingBag, Clapperboard, Apple,
@@ -62,6 +63,26 @@ export default function ReceiptsPage() {
 
   async function fetchReceipts() {
     try {
+      if (guestStore.isGuestMode()) {
+        const profile = guestStore.getGuestProfile();
+        if (profile) setUserCurrency(profile.currency || 'INR');
+
+        const localReceipts = guestStore.getGuestReceipts();
+        const mapped: Receipt[] = localReceipts.map((r: any) => ({
+          id: r.id,
+          merchant: r.merchant || 'Processing...',
+          amount: Number(r.amount) || 0,
+          date: r.date || new Date().toISOString().split('T')[0],
+          category: (r.category || 'other') as CategoryType,
+          paymentMethod: r.paymentMethod || 'Unknown',
+          status: (r.status || 'processed') as Receipt['status'],
+          imageUrl: r.imageUrl || undefined,
+          items: r.items || [],
+        }));
+        setDbReceipts(mapped);
+        return;
+      }
+
       const supabase = createClient();
       const { data: { user } } = await supabase.auth.getUser();
 
@@ -152,6 +173,24 @@ export default function ReceiptsPage() {
     if (!editingReceipt) return;
     setIsSaving(true);
     try {
+      if (guestStore.isGuestMode()) {
+        const localReceipts = guestStore.getGuestReceipts();
+        const idx = localReceipts.findIndex((r: any) => r.id === editingReceipt.id);
+        if (idx > -1) {
+          localReceipts[idx] = {
+            ...localReceipts[idx],
+            merchant: editMerchant,
+            category: editCategory,
+            paymentMethod: editPaymentMethod,
+            date: editReceiptDate,
+          };
+          localStorage.setItem('smartExpense.guest.receipts', JSON.stringify(localReceipts));
+        }
+        setEditingReceipt(null);
+        await fetchReceipts();
+        return;
+      }
+
       const supabase = createClient();
       const { error } = await supabase
         .from('receipts')
@@ -180,6 +219,13 @@ export default function ReceiptsPage() {
     if (!deletingReceipt) return;
     setIsDeleting(true);
     try {
+      if (guestStore.isGuestMode()) {
+        guestStore.deleteGuestReceipt(deletingReceipt.id);
+        setDeletingReceipt(null);
+        await fetchReceipts();
+        return;
+      }
+
       const supabase = createClient();
       
       // 1. Delete items first (due to foreign key constraints)

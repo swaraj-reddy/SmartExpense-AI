@@ -14,6 +14,7 @@ import { CategoryChart } from '@/components/charts/category-chart';
 import { AnimatedCounter } from '@/components/animated-counter';
 import { createClient } from '@/lib/supabase/client';
 import { useEffect, useState } from 'react';
+import { guestStore } from '@/lib/guest-store';
 import { CATEGORIES } from '@/lib/constants';
 import { getCurrencySymbol } from '@/lib/utils';
 import type { Receipt } from '@/types';
@@ -107,38 +108,57 @@ export default function InsightsPage() {
 
   useEffect(() => {
     async function loadInsightsData() {
-      const supabase = createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const [receiptsRes, profileRes] = await Promise.all([
-          supabase.from('receipts').select('*').eq('user_id', user.id).order('receipt_date', { ascending: false }),
-          supabase.from('profiles').select('monthly_budget, currency').eq('id', user.id).single()
-        ]);
+      let receiptsData: any[] = [];
+      let profileData: any = null;
+      let budget: number | null = null;
 
-        const receiptsData = receiptsRes.data;
-        const profileData = profileRes.data;
-        const budget = profileData?.monthly_budget !== null && profileData?.monthly_budget !== undefined 
+      if (guestStore.isGuestMode()) {
+        profileData = guestStore.getGuestProfile();
+        receiptsData = guestStore.getGuestReceipts();
+        budget = profileData?.monthly_budget !== null && profileData?.monthly_budget !== undefined 
             ? Number(profileData.monthly_budget) 
             : null;
-        
         if (profileData) {
           setUserCurrency(profileData.currency || 'INR');
         }
+      } else {
+        const supabase = createClient();
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          const [receiptsRes, profileRes] = await Promise.all([
+            supabase.from('receipts').select('*').eq('user_id', user.id).order('receipt_date', { ascending: false }),
+            supabase.from('profiles').select('monthly_budget, currency').eq('id', user.id).single()
+          ]);
 
-        const symbol = getCurrencySymbol(profileData?.currency || 'INR');
+          receiptsData = receiptsRes.data || [];
+          profileData = profileRes.data;
+          budget = profileData?.monthly_budget !== null && profileData?.monthly_budget !== undefined 
+              ? Number(profileData.monthly_budget) 
+              : null;
+          
+          if (profileData) {
+            setUserCurrency(profileData.currency || 'INR');
+          }
+        } else {
+          setLoading(false);
+          return;
+        }
+      }
 
-        if (receiptsData && receiptsData.length > 0) {
-          const mappedReceipts = receiptsData.map(r => ({
-            id: r.id,
-            merchant: r.merchant || 'Unknown',
-            amount: Number(r.total_amount) || 0,
-            date: r.receipt_date || new Date().toISOString().split('T')[0],
-            category: (r.category as any) || 'other',
-            paymentMethod: r.payment_method || 'Unknown',
-            status: (r.status as any) || 'pending',
-            imageUrl: r.image_url || undefined,
-            items: []
-          }));
+      const symbol = getCurrencySymbol(profileData?.currency || 'INR');
+
+      if (receiptsData && receiptsData.length > 0) {
+        const mappedReceipts = receiptsData.map((r: any) => ({
+          id: r.id,
+          merchant: r.merchant || 'Unknown',
+          amount: Number(r.amount !== undefined ? r.amount : r.total_amount) || 0,
+          date: r.date || r.receipt_date || new Date().toISOString().split('T')[0],
+          category: (r.category as any) || 'other',
+          paymentMethod: r.paymentMethod || r.payment_method || 'Unknown',
+          status: (r.status as any) || 'processed',
+          imageUrl: r.imageUrl || r.image_url || undefined,
+          items: []
+        }));
           
           setReceipts(mappedReceipts);
 
@@ -326,7 +346,6 @@ export default function InsightsPage() {
 
           setAiInsights(generatedInsights.slice(0, 5));
         }
-      }
       setLoading(false);
     }
     loadInsightsData();

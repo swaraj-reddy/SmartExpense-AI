@@ -10,6 +10,8 @@ import {
 import { PageTransition, FadeIn } from '@/components/page-transition';
 import { createClient } from '@/lib/supabase/client';
 import { getCurrencySymbol } from '@/lib/utils';
+import { guestStore } from '@/lib/guest-store';
+import SignInRequiredModal from '@/components/auth/sign-in-required-modal';
 
 interface SettingItemProps {
   icon: React.ElementType;
@@ -116,6 +118,8 @@ export default function ProfilePage() {
   const [passwordMessage, setPasswordMessage] = useState('');
 
   const [isExporting, setIsExporting] = useState(false);
+  const [showRequiredModal, setShowRequiredModal] = useState(false);
+  const [requiredModalFeature, setRequiredModalFeature] = useState('');
 
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [feedbackType, setFeedbackType] = useState('Bug');
@@ -158,6 +162,25 @@ export default function ProfilePage() {
 
   useEffect(() => {
     async function loadProfile() {
+      if (guestStore.isGuestMode()) {
+        const profileData = guestStore.getGuestProfile();
+        const name = profileData?.full_name || 'Guest User';
+        const initials = name.substring(0, 2).toUpperCase();
+        setProfile({
+          name,
+          email: profileData?.email || 'guest@smartexpense.ai',
+          initials,
+          avatar_url: null,
+        });
+        setProfileBudget(profileData?.monthly_budget !== null && profileData?.monthly_budget !== undefined ? Number(profileData.monthly_budget) : null);
+        setNewBudget(profileData?.monthly_budget !== null && profileData?.monthly_budget !== undefined ? String(profileData.monthly_budget) : '');
+        
+        setEditName(name);
+        setEditEmail(profileData?.email || 'guest@smartexpense.ai');
+        setEditAvatarUrl('');
+        return;
+      }
+
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
         let { data, error } = await supabase.from('profiles').select('*').eq('id', user.id).single();
@@ -206,6 +229,11 @@ export default function ProfilePage() {
   }, [supabase]);
 
   const handleLogout = async () => {
+    if (guestStore.isGuestMode()) {
+      guestStore.setGuestMode(false);
+      router.push('/login');
+      return;
+    }
     await supabase.auth.signOut();
     router.push('/login');
   };
@@ -221,6 +249,24 @@ export default function ProfilePage() {
   const handleSaveProfile = async () => {
     setIsSavingProfile(true);
     try {
+      if (guestStore.isGuestMode()) {
+        guestStore.updateGuestProfile({
+          full_name: editName,
+          email: editEmail,
+        });
+
+        const initials = editName.substring(0, 2).toUpperCase();
+        setProfile({
+          name: editName,
+          email: editEmail,
+          initials,
+          avatar_url: null,
+        });
+        setShowProfileModal(false);
+        setAvatarFile(null);
+        return;
+      }
+
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
@@ -280,6 +326,14 @@ export default function ProfilePage() {
     
     setIsSavingBudget(true);
     try {
+      if (guestStore.isGuestMode()) {
+        guestStore.updateGuestProfile({
+          monthly_budget: budget === 0 ? null : budget,
+        });
+        setProfileBudget(budget === 0 ? null : budget);
+        return;
+      }
+
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
@@ -380,15 +434,35 @@ export default function ProfilePage() {
   const handleExportData = async () => {
     setIsExporting(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-      
-      const { data, error } = await supabase
-        .from('receipts')
-        .select('*')
-        .eq('user_id', user.id);
+      let data: any[] = [];
+      const isGuest = guestStore.isGuestMode();
+
+      if (isGuest) {
+        const localReceipts = guestStore.getGuestReceipts();
+        data = localReceipts.map((r: any) => ({
+          id: r.id,
+          merchant: r.merchant || '',
+          receipt_date: r.date || r.receipt_date || '',
+          category: r.category || '',
+          payment_method: r.paymentMethod || r.payment_method || '',
+          currency: r.currency || 'INR',
+          total_amount: r.amount || r.total_amount || 0,
+          tax_amount: r.tax_amount || 0,
+          ai_summary: r.ai_summary || ''
+        }));
+      } else {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
         
-      if (error) throw error;
+        const { data: supabaseData, error } = await supabase
+          .from('receipts')
+          .select('*')
+          .eq('user_id', user.id);
+          
+        if (error) throw error;
+        data = supabaseData || [];
+      }
+
       const headers = ['receipt_id', 'merchant', 'date', 'category', 'payment_method', 'currency', 'total_amount', 'tax', 'ai_summary'];
       const rows: string[] = [headers.join(',')];
 
@@ -544,7 +618,14 @@ export default function ProfilePage() {
               icon={Lock}
               label="Change Password"
               description="Update your account password"
-              onClick={() => setShowPasswordModal(true)}
+              onClick={() => {
+                if (guestStore.isGuestMode()) {
+                  setRequiredModalFeature('change account password');
+                  setShowRequiredModal(true);
+                } else {
+                  setShowPasswordModal(true);
+                }
+              }}
             />
             <SettingItem
               icon={Download}
@@ -593,7 +674,14 @@ export default function ProfilePage() {
               icon={Mail}
               label="Send Feedback"
               description="Report a bug or suggest a feature"
-              onClick={() => setShowFeedbackModal(true)}
+              onClick={() => {
+                if (guestStore.isGuestMode()) {
+                  setRequiredModalFeature('submit feedback');
+                  setShowRequiredModal(true);
+                } else {
+                  setShowFeedbackModal(true);
+                }
+              }}
             />
             <SettingItem
               icon={Info}
@@ -712,11 +800,22 @@ export default function ProfilePage() {
                         <img src={editAvatarUrl} alt="Avatar preview" className="h-full w-full object-cover" />
                       </div>
                     )}
-                    <label className="flex-1 cursor-pointer flex items-center justify-center gap-2 rounded-xl border border-white/[0.06] border-dashed bg-white/[0.02] p-3 text-sm text-[var(--text-secondary)] transition-colors hover:bg-white/[0.04]">
+                    <label
+                      htmlFor={guestStore.isGuestMode() ? undefined : "avatar-upload"}
+                      onClick={(e) => {
+                        if (guestStore.isGuestMode()) {
+                          e.preventDefault();
+                          setRequiredModalFeature('cloud avatar upload');
+                          setShowRequiredModal(true);
+                        }
+                      }}
+                      className="flex-1 cursor-pointer flex items-center justify-center gap-2 rounded-xl border border-white/[0.06] border-dashed bg-white/[0.02] p-3 text-sm text-[var(--text-secondary)] transition-colors hover:bg-white/[0.04]"
+                    >
                       <UploadCloud className="h-4 w-4" />
                       <span>{avatarFile ? avatarFile.name : 'Choose image...'}</span>
                       <input 
                         type="file" 
+                        id="avatar-upload"
                         accept="image/jpeg,image/png,image/webp" 
                         onChange={handleAvatarChange} 
                         className="hidden" 
@@ -913,6 +1012,12 @@ export default function ProfilePage() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <SignInRequiredModal
+        isOpen={showRequiredModal}
+        onClose={() => setShowRequiredModal(false)}
+        featureName={requiredModalFeature}
+      />
     </PageTransition>
   );
 }

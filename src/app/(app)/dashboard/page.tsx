@@ -17,6 +17,7 @@ import { CATEGORIES } from '@/lib/constants';
 import { createClient } from '@/lib/supabase/client';
 import { useEffect, useState } from 'react';
 import type { Receipt } from '@/types';
+import { guestStore } from '@/lib/guest-store';
 
 export default function DashboardPage() {
   const greeting = getGreeting();
@@ -41,11 +42,89 @@ export default function DashboardPage() {
   });
   
   useEffect(() => {
-    const supabase = createClient();
     let channel: any = null;
     let isMounted = true;
+    const isGuest = guestStore.isGuestMode();
+
+    async function loadGuestData() {
+      const profile = guestStore.getGuestProfile();
+      let loadedBudget: number | null = null;
+      if (profile) {
+        setUserName(profile.full_name?.split(' ')[0] || 'Guest');
+        setUserCurrency(profile.currency || 'INR');
+        if (profile.monthly_budget !== null && profile.monthly_budget !== undefined) {
+          loadedBudget = Number(profile.monthly_budget);
+        }
+      } else {
+        setUserName('Guest');
+        setUserCurrency('INR');
+      }
+
+      const localReceipts = guestStore.getGuestReceipts();
+      const receipts = localReceipts.map((r: any) => ({
+        id: r.id,
+        merchant: r.merchant || 'Unknown',
+        amount: Number(r.amount) || 0,
+        date: r.date || new Date().toISOString().split('T')[0],
+        category: r.category || 'other',
+        paymentMethod: r.paymentMethod || 'Unknown',
+        status: r.status || 'processed',
+        imageUrl: r.imageUrl || undefined,
+        items: r.items || []
+      }));
+
+      if (isMounted) setRecentReceipts(receipts.slice(0, 5));
+
+      const now = new Date();
+      const currentMonth = now.getMonth();
+      const currentYear = now.getFullYear();
+
+      let currentMonthSpending = 0;
+      const categoryTotals: Record<string, number> = {};
+
+      receipts.forEach(r => {
+         const [yearStr, monthStr] = r.date.split('-');
+         const rMonth = parseInt(monthStr, 10) - 1;
+         const rYear = parseInt(yearStr, 10);
+         
+         if (rMonth === currentMonth && rYear === currentYear) {
+            currentMonthSpending += r.amount;
+            categoryTotals[r.category] = (categoryTotals[r.category] || 0) + r.amount;
+         }
+      });
+
+      let remaining: number | null = null;
+      if (loadedBudget !== null) {
+        remaining = loadedBudget - currentMonthSpending;
+      }
+
+      if (isMounted) {
+        setMetrics({
+           monthlySpending: currentMonthSpending,
+           monthlyBudget: loadedBudget,
+           budgetLeft: remaining,
+        });
+      }
+
+      const categoryChartData = Object.entries(categoryTotals).map(([cat, amount]) => {
+         const catDef = (CATEGORIES as any)[cat] || CATEGORIES['other'];
+         return {
+            category: catDef.label,
+            amount: Math.round(amount),
+            color: catDef.color,
+            percentage: currentMonthSpending > 0 ? Math.round((amount / currentMonthSpending) * 100) : 0
+         };
+      }).sort((a, b) => b.amount - a.amount);
+
+      if (isMounted) {
+        setChartData({
+           category: categoryChartData
+        });
+      }
+    }
 
     async function loadDashboardData() {
+      const supabase = createClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
         // Fetch profile
@@ -135,6 +214,7 @@ export default function DashboardPage() {
     }
 
     async function setupRealtime() {
+      const supabase = createClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (!isMounted || !user) return;
 
@@ -171,12 +251,17 @@ export default function DashboardPage() {
         .subscribe();
     }
 
-    loadDashboardData();
-    setupRealtime();
+    if (isGuest) {
+      loadGuestData();
+    } else {
+      loadDashboardData();
+      setupRealtime();
+    }
 
     return () => {
       isMounted = false;
       if (channel) {
+        const supabase = createClient();
         supabase.removeChannel(channel);
       }
     };

@@ -15,6 +15,7 @@ const SUGGESTED_QUESTIONS = [
 ] as const;
 import { createClient } from '@/lib/supabase/client';
 import type { ChatMessage } from '@/types';
+import { guestStore } from '@/lib/guest-store';
 
 export default function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -38,6 +39,19 @@ export default function ChatPage() {
 
   useEffect(() => {
     const init = async () => {
+      if (guestStore.isGuestMode()) {
+        setUserId('guest');
+        const history = localStorage.getItem('smartExpense.guest.chat');
+        if (history) {
+          try {
+            setMessages(JSON.parse(history));
+          } catch (e) {}
+        }
+        const receipts = guestStore.getGuestReceipts();
+        setHasReceipts(receipts.length > 0);
+        return;
+      }
+
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
       setUserId(user.id);
@@ -92,6 +106,17 @@ export default function ChatPage() {
         content: "I don't have enough financial data yet. Scan your first receipt and I'll start analysing your spending.",
         timestamp: new Date().toISOString(),
       };
+
+      if (guestStore.isGuestMode()) {
+        setMessages((prev) => {
+          const next = [...prev, userMsg, aiMsg];
+          localStorage.setItem('smartExpense.guest.chat', JSON.stringify(next));
+          return next;
+        });
+        setInput('');
+        return;
+      }
+
       setMessages((prev) => [...prev, userMsg, aiMsg]);
       setInput('');
       return;
@@ -104,11 +129,51 @@ export default function ChatPage() {
       timestamp: new Date().toISOString(),
     };
     
-    setMessages((prev) => [...prev, optimisticUserMsg]);
+    const updatedMessagesWithUser = [...messages, optimisticUserMsg];
+    setMessages(updatedMessagesWithUser);
+    
+    if (guestStore.isGuestMode()) {
+      localStorage.setItem('smartExpense.guest.chat', JSON.stringify(updatedMessagesWithUser));
+    }
+    
     setInput('');
     setIsTyping(true);
 
     try {
+      if (guestStore.isGuestMode()) {
+        const guestContext = {
+          profile: guestStore.getGuestProfile(),
+          receipts: guestStore.getGuestReceipts()
+        };
+
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: userMsgContent,
+            guestContext,
+            chatHistory: updatedMessagesWithUser
+          })
+        });
+
+        const data = await res.json();
+        const aiText = data.response || 'Sorry, I encountered an error.';
+
+        const aiMsg: ChatMessage = {
+          id: `ai-${Date.now()}`,
+          role: 'assistant',
+          content: aiText,
+          timestamp: new Date().toISOString(),
+        };
+
+        setMessages((prev) => {
+          const next = [...prev, aiMsg];
+          localStorage.setItem('smartExpense.guest.chat', JSON.stringify(next));
+          return next;
+        });
+        return;
+      }
+
       await supabase.from('chat_history').insert({
         user_id: userId,
         role: 'user',

@@ -2,13 +2,14 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, ScanLine, Receipt, TrendingUp, MessageSquare,
   User, ChevronLeft, Sparkles, LogOut,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { guestStore } from '@/lib/guest-store';
 
 const iconMap: Record<string, React.ElementType> = {
   LayoutDashboard, ScanLine, Receipt, TrendingUp, MessageSquare, User,
@@ -23,12 +24,23 @@ const NAV_ITEMS = [
 ];
 
 export function Sidebar() {
+  const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const pathname = usePathname();
   const [initials, setInitials] = useState('U');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [isGuest, setIsGuest] = useState(false);
 
   useEffect(() => {
+    const isGuestMode = guestStore.isGuestMode();
+    setIsGuest(isGuestMode);
+
+    if (isGuestMode) {
+      setInitials('GU');
+      setAvatarUrl(null);
+      return;
+    }
+
     async function loadProfile() {
       const supabase = createClient();
       const { data: { user } } = await supabase.auth.getUser();
@@ -117,6 +129,13 @@ export function Sidebar() {
 
       {/* Bottom */}
       <div className="px-3 py-4 border-t border-white/[0.04] space-y-2">
+        {isGuest && !collapsed && (
+          <div className="px-4 py-2 mx-1 mb-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center select-none shrink-0">
+            <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Guest Mode</p>
+            <p className="text-[9px] text-[var(--text-secondary)] mt-0.5">Local Demo</p>
+          </div>
+        )}
+
         <Link href="/profile">
           <motion.div
             whileTap={{ scale: 0.97 }}
@@ -149,6 +168,32 @@ export function Sidebar() {
             </AnimatePresence>
           </motion.div>
         </Link>
+
+        {isGuest && (
+          <button
+            onClick={() => {
+              guestStore.setGuestMode(false);
+              router.push('/login');
+            }}
+            className={`flex items-center ${
+              collapsed ? 'justify-center px-0' : 'px-4 gap-3'
+            } rounded-xl py-3 text-sm font-medium text-emerald-400 hover:bg-emerald-500/[0.08] transition-colors w-full cursor-pointer`}
+          >
+            <LogOut className="h-5 w-5 shrink-0 rotate-180 text-emerald-400" strokeWidth={1.8} />
+            <AnimatePresence>
+              {!collapsed && (
+                <motion.span
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="whitespace-nowrap font-semibold"
+                >
+                  Sign In
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </button>
+        )}
 
         {/* Collapse toggle */}
         <button

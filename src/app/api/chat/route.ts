@@ -43,10 +43,149 @@ async function generateWithFallback(apiKey: string, payload: string): Promise<st
 
 export async function POST(request: NextRequest) {
   try {
-    const { message, receiptId } = await request.json();
+    const body = await request.json();
+    const { message, receiptId, guestContext, chatHistory: guestChatHistory } = body;
 
     if (!message) {
       return NextResponse.json({ error: 'Message is required' }, { status: 400 });
+    }
+
+    const isGuest = request.cookies.get('smartexpense.guest')?.value === 'true';
+    const apiKey = process.env.GOOGLE_AI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json({ error: 'AI not configured' }, { status: 500 });
+    }
+
+    if (isGuest) {
+      const profile = guestContext?.profile;
+      const receipts = guestContext?.receipts || [];
+      const symbol = '₹';
+
+      let contextStr = '';
+      let systemPrompt = '';
+
+      if (receiptId) {
+        const receipt = receipts.find((r: any) => r.id === receiptId);
+        if (!receipt) {
+          return NextResponse.json({ error: 'Receipt not found' }, { status: 404 });
+        }
+
+        const itemsList = (receipt.items || []).map((item: any) => 
+          `- ${item.name || item.item_name} (Qty: ${item.quantity || 1}) - ${symbol}${Number(item.price || item.total_price || 0).toFixed(2)}`
+        ).join('\n');
+
+        contextStr = `
+Receipt Details:
+Merchant: ${receipt.merchant || 'Unknown'}
+Date: ${receipt.date || receipt.receipt_date || 'Unknown'}
+Total Amount: ${symbol}${Number(receipt.amount || receipt.total_amount || 0).toFixed(2)}
+Category: ${receipt.category || 'Uncategorized'}
+Payment Method: ${receipt.paymentMethod || receipt.payment_method || 'Unknown'}
+
+Items:
+${itemsList || 'No items found.'}
+`.trim();
+
+        systemPrompt = `You are SmartExpense AI. The user is asking a question about a specific receipt.
+Answer their question using ONLY the provided receipt context.
+Do NOT invent missing information. If the requested info is missing, state it is unavailable.
+All financial answers must use the currency symbol (${symbol}).
+
+Context:
+${contextStr}`;
+      } else {
+        const monthlyBudget = profile?.monthly_budget || 0;
+        const currentMonth = new Date().toISOString().slice(0, 7);
+        
+        const currentMonthReceipts = receipts.filter((r: any) => (r.date || r.receipt_date)?.startsWith(currentMonth));
+        const currentMonthSpending = currentMonthReceipts.reduce((sum: number, r: any) => sum + (Number(r.amount || r.total_amount) || 0), 0);
+        const budgetLeft = monthlyBudget ? monthlyBudget - currentMonthSpending : null;
+
+        const categoryTotals = receipts.reduce((acc: Record<string, number>, r: any) => {
+          const cat = r.category;
+          const amt = Number(r.amount || r.total_amount);
+          if (cat && amt) {
+            acc[cat] = (acc[cat] || 0) + amt;
+          }
+          return acc;
+        }, {});
+        
+        const topCategories = Object.entries(categoryTotals)
+          .sort(([, a], [, b]) => (b as number) - (a as number))
+          .slice(0, 5)
+          .map(([cat, amt]) => `${cat}: ${symbol}${(amt as number).toFixed(2)}`)
+          .join(', ');
+
+        const merchantTotals = receipts.reduce((acc: Record<string, number>, r: any) => {
+          const mer = r.merchant;
+          const amt = Number(r.amount || r.total_amount);
+          if (mer && amt) {
+            acc[mer] = (acc[mer] || 0) + amt;
+          }
+          return acc;
+        }, {});
+        
+        const topMerchants = Object.entries(merchantTotals)
+          .sort(([, a], [, b]) => (b as number) - (a as number))
+          .slice(0, 5)
+          .map(([mer, amt]) => `${mer}: ${symbol}${(amt as number).toFixed(2)}`)
+          .join(', ');
+
+        const last10Receipts = receipts.slice(0, 10).map((r: any) => {
+          const itemsList = (r.items || []).map((item: any) => 
+            `  - ${item.name || item.item_name} (Qty: ${item.quantity || 1}): ${symbol}${Number(item.price || item.total_price || 0).toFixed(2)}`
+          ).join('\n');
+          return `${r.date || r.receipt_date || 'Unknown Date'} - ${r.merchant || 'Unknown Merchant'} - ${symbol}${Number(r.amount || r.total_amount || 0).toFixed(2)} (${r.category || 'Uncategorized'})${itemsList ? `\n  Items:\n${itemsList}` : ''}`;
+        }).join('\n\n');
+
+        contextStr = `
+Monthly Budget: ${monthlyBudget ? `${symbol}${monthlyBudget}` : 'Not set'}
+Current Month Spending: ${symbol}${currentMonthSpending.toFixed(2)}
+Budget Left: ${budgetLeft !== null ? `${symbol}${budgetLeft.toFixed(2)}` : 'N/A'}
+Number of Receipts This Month: ${currentMonthReceipts.length}
+Top 5 Spending Categories (All Time): ${topCategories || 'None'}
+Top 5 Merchants (All Time): ${topMerchants || 'None'}
+Total Receipts Scanned: ${receipts.length}
+
+Last 10 Receipts:
+${last10Receipts || 'None'}
+`.trim();
+
+        systemPrompt = `SmartExpense AI, a personal finance assistant.
+
+- For general knowledge questions, answer normally.
+- For financial questions, you MUST use the guest's financial context provided below.
+- Never invent financial information, transactions, or merchants.
+- If a financial question cannot be answered from the provided data, clearly say that the required financial data is unavailable.
+- Always display financial amounts using the currency symbol (${symbol}).
+
+Context:
+${contextStr}`;
+      }
+
+      const formattedHistory = (guestChatHistory || []).map((msg: any) => ({
+        role: msg.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: msg.content }]
+      }));
+
+      const lastHistoryMessage = guestChatHistory?.[guestChatHistory.length - 1];
+      if (!lastHistoryMessage || lastHistoryMessage.content !== message) {
+        formattedHistory.push({
+          role: 'user',
+          parts: [{ text: message }]
+        });
+      }
+
+      const payload = JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemPrompt }]
+        },
+        contents: formattedHistory,
+        generationConfig: { temperature: 0.7, maxOutputTokens: 1024 },
+      });
+
+      const text = await generateWithFallback(apiKey, payload);
+      return NextResponse.json({ response: text });
     }
 
     const supabase = await createClient();
@@ -54,11 +193,6 @@ export async function POST(request: NextRequest) {
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const apiKey = process.env.GOOGLE_AI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json({ error: 'AI not configured' }, { status: 500 });
     }
 
     const { data: profile } = await supabase

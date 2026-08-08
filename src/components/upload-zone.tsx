@@ -6,6 +6,7 @@ import { Upload, X, Image as ImageIcon, CheckCircle2, AlertCircle, Plus, Trash2,
 import { createClient } from '@/lib/supabase/client';
 import Link from 'next/link';
 import { CATEGORIES } from '@/lib/constants';
+import { guestStore } from '@/lib/guest-store';
 
 interface UploadZoneProps {
   onFileSelect?: (file: File) => void;
@@ -100,6 +101,65 @@ export function UploadZone({ onFileSelect }: UploadZoneProps) {
     }, 200);
 
     try {
+      const isGuest = guestStore.isGuestMode();
+
+      if (isGuest) {
+        const base64Data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.readAsDataURL(selectedFile);
+          reader.onload = () => {
+            const resStr = reader.result as string;
+            const parts = resStr.split(',');
+            if (parts.length > 1) {
+              resolve(parts[1]);
+            } else {
+              reject(new Error('Failed to convert image to base64'));
+            }
+          };
+          reader.onerror = () => reject(new Error('Failed to read image file'));
+        });
+
+        setUploadedUrl(preview || 'local-preview');
+        setUploadProgress(50); // Upload done, start Gemini
+
+        const res = await fetch('/api/analyze-receipt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            base64Image: base64Data,
+            mimeType: selectedFile.type,
+          }),
+        });
+
+        const data = await res.json();
+        
+        if (!res.ok) {
+          throw new Error(data.error || 'Analysis failed');
+        }
+
+        const extracted = data.extracted || {};
+        
+        // Setup initial review data
+        setAnalysisData({
+          merchant: extracted.merchant || selectedFile.name.replace(/\.[^/.]+$/, ""),
+          receipt_date: extracted.receipt_date || new Date().toISOString().split('T')[0],
+          total_amount: extracted.total_amount || 0,
+          tax_amount: extracted.tax_amount || 0,
+          currency: 'INR', // Force INR
+          category: extracted.category || 'other',
+          payment_method: extracted.payment_method || 'Unknown',
+          ai_summary: extracted.ai_summary || 'Receipt uploaded.',
+          items: extracted.items || []
+        });
+
+        setUploadProgress(100);
+        setTimeout(() => {
+          setIsScanning(false);
+        }, 500);
+
+        return;
+      }
+
       const { data: { user }, error: userError } = await supabase.auth.getUser();
       if (userError || !user) throw new Error('User session not found. Please log in.');
 
@@ -160,6 +220,10 @@ export function UploadZone({ onFileSelect }: UploadZoneProps) {
   };
 
   const handleDiscard = async () => {
+    if (guestStore.isGuestMode()) {
+      resetAll();
+      return;
+    }
     if (uploadedFileName) {
       try {
         const { error: delErr } = await supabase.storage.from('receipts').remove([uploadedFileName]);
@@ -181,6 +245,31 @@ export function UploadZone({ onFileSelect }: UploadZoneProps) {
     setError(null);
 
     try {
+      if (guestStore.isGuestMode()) {
+        const receiptId = `guest-rec-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const localReceiptItems = (analysisData.items || []).map((item: any, idx: number) => ({
+          name: item.item_name || `Item ${idx + 1}`,
+          quantity: Number(item.quantity) || 1,
+          price: Number(item.total_price || (item.unit_price * item.quantity) || 0),
+        }));
+
+        const newReceipt = {
+          id: receiptId,
+          merchant: analysisData.merchant,
+          amount: Number(analysisData.total_amount) || 0,
+          date: analysisData.receipt_date,
+          category: analysisData.category,
+          paymentMethod: analysisData.payment_method,
+          status: 'processed',
+          items: localReceiptItems,
+        };
+
+        guestStore.saveGuestReceipt(newReceipt);
+        setSuccessReceiptId(receiptId);
+        return;
+      }
+
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error('Not authenticated');
 

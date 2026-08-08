@@ -10,6 +10,7 @@ import { CATEGORIES } from '@/lib/constants';
 
 import type { CategoryType, Receipt } from '@/types';
 import { createClient } from '@/lib/supabase/client';
+import { guestStore } from '@/lib/guest-store';
 
 export default function ReceiptDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -41,10 +42,24 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
     setChatHistory(prev => [...prev, { role: 'user', content: questionToAsk }]);
     
     try {
+      const isGuest = guestStore.isGuestMode();
+      const bodyPayload: any = { message: questionToAsk, receiptId: id };
+
+      if (isGuest) {
+        bodyPayload.guestContext = {
+          profile: guestStore.getGuestProfile(),
+          receipts: guestStore.getGuestReceipts()
+        };
+        bodyPayload.chatHistory = chatHistory.map(item => ({
+          role: item.role === 'ai' ? 'assistant' : 'user',
+          content: item.content
+        }));
+      }
+
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: questionToAsk, receiptId: id })
+        body: JSON.stringify(bodyPayload)
       });
       
       const data = await res.json();
@@ -61,6 +76,39 @@ export default function ReceiptDetailPage({ params }: { params: Promise<{ id: st
   useEffect(() => {
     async function loadReceiptDetail() {
       try {
+        if (guestStore.isGuestMode()) {
+          const profile = guestStore.getGuestProfile();
+          if (profile) {
+            setUserCurrency(profile.currency || 'INR');
+          }
+
+          const localReceipts = guestStore.getGuestReceipts();
+          const data = localReceipts.find((r: any) => r.id === id);
+
+          if (data) {
+            const mappedItems = (data.items || []).map((item: any) => ({
+              name: item.name || item.item_name || 'Item',
+              quantity: item.quantity || 1,
+              price: Number(item.price || item.total_price || 0),
+            }));
+
+            setReceipt({
+              id: data.id,
+              merchant: data.merchant || 'Processing...',
+              amount: Number(data.amount || data.total_amount || 0),
+              date: data.date || data.receipt_date || new Date().toISOString().split('T')[0],
+              category: (data.category || 'other') as CategoryType,
+              paymentMethod: data.paymentMethod || data.payment_method || 'Unknown',
+              status: (data.status || 'processed') as Receipt['status'],
+              imageUrl: data.imageUrl || data.image_url || undefined,
+              items: mappedItems,
+            });
+          } else {
+            console.error('Receipt not found in guest storage.');
+          }
+          return;
+        }
+
         const supabase = createClient();
         const { data: { user } } = await supabase.auth.getUser();
 

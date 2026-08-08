@@ -45,8 +45,10 @@ export async function middleware(request: NextRequest) {
     request.nextUrl.pathname.startsWith('/chat') ||
     request.nextUrl.pathname.startsWith('/profile');
 
-  // If trying to access protected pages and not logged in, redirect to login
-  if (isProtectedPage && !user) {
+  const isGuest = request.cookies.get('smartexpense.guest')?.value === 'true';
+
+  // If trying to access protected pages and not logged in (and not a guest), redirect to login
+  if (isProtectedPage && !user && !isGuest) {
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     url.searchParams.set('next', request.nextUrl.pathname);
