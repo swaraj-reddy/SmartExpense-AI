@@ -31,7 +31,7 @@ No account is required to explore the application. Select **Try Demo Mode** on t
 
 Track monthly spending, budget progress, remaining budget, spending categories, and recent receipts.
 
-### AI Receipt Scanner
+### AI Receipt Scanner(you can edit details if Required)
 
 ![AI Receipt Scanner](screenshots/scanner.png)
 
@@ -43,7 +43,7 @@ Upload a receipt and Gemini extracts merchant information, dates, totals, tax, c
 
 Understand spending patterns through category breakdowns, transaction statistics, spending trends, and AI-generated insights.
 
-### Financial AI Assistant
+### Financial AI Assistant(Not only the Insights but also give what ever in the world u Require)
 
 ![AI Financial Assistant](screenshots/ai-chat.png)
 
@@ -55,7 +55,7 @@ Ask natural-language questions about your spending and receive answers using you
 
 Review and edit the information extracted from a receipt before saving it.
 
-### Guest Mode
+### Login & Guest Mode Mode
 
 ![Guest Mode](screenshots/guest-mode.png)
 
